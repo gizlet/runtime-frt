@@ -1,0 +1,198 @@
+--- a/sdl2_adapter.h
++++ b/sdl2_adapter.h
+@@ -49,6 +49,7 @@
+  */
+ 
+ #include <dlfcn.h>
++#include <stdint.h>
+ 
+ typedef int (*FRT_SDL_JoystickRumble)(SDL_Joystick *, Uint16, Uint16, Uint32);
+ FRT_SDL_JoystickRumble frt_SDL_JoystickRumble = 0;
+@@ -65,6 +66,34 @@
+ namespace frt {
+ 
+ void *(*get_proc_address)(const char *) = SDL_GL_GetProcAddress;
++
++static void *frt_egl_lib = 0;
++static void *frt_gles_lib = 0;
++static void *(*frt_egl_get_proc_address_fn)(const char *) = 0;
++
++static void *frt_surfaceless_get_proc_address(const char *name) {
++	void *p = frt_egl_get_proc_address_fn ? frt_egl_get_proc_address_fn(name) : 0;
++	if (!p && frt_gles_lib)
++		p = dlsym(frt_gles_lib, name);
++	return p;
++}
++
++#define FRT_EGL_PLATFORM_SURFACELESS_MESA 0x31DD
++#define FRT_EGL_NONE 0x3038
++#define FRT_EGL_RENDERABLE_TYPE 0x3040
++#define FRT_EGL_SURFACE_TYPE 0x3033
++#define FRT_EGL_OPENGL_ES2_BIT 0x0004
++#define FRT_EGL_OPENGL_ES3_BIT 0x0040
++#define FRT_EGL_CONTEXT_CLIENT_VERSION 0x3098
++#define FRT_EGL_OPENGL_ES_API 0x30A0
++
++typedef void *(*FRT_EGLGetPlatformDisplayFn)(unsigned int, void *, const intptr_t *);
++typedef unsigned int (*FRT_EGLInitializeFn)(void *, int32_t *, int32_t *);
++typedef unsigned int (*FRT_EGLBindAPIFn)(unsigned int);
++typedef unsigned int (*FRT_EGLChooseConfigFn)(void *, const int32_t *, void **, int32_t, int32_t *);
++typedef void *(*FRT_EGLCreateContextFn)(void *, void *, void *, const int32_t *);
++typedef unsigned int (*FRT_EGLMakeCurrentFn)(void *, void *, void *, void *);
++typedef unsigned int (*FRT_EGLTerminateFn)(void *);
+ 
+ struct SampleProducer {
+ 	virtual void produce_samples(int n_of_frames, int32_t *frames) = 0;
+@@ -229,6 +258,12 @@
+ 	SDL_Window *window_;
+ 	SDL_GLContext context_;
+ 	bool is_vulkan_;
++	bool is_surfaceless_;
++	int gl_major_;
++	void *egl_display_;
++	void *egl_context_;
++	FRT_EGLMakeCurrentFn egl_make_current_;
++	FRT_EGLTerminateFn egl_terminate_;
+ 	EventHandler *handler_;
+ 	InputModifierState st_;
+ 	MouseMode mouse_mode_;
+@@ -244,7 +279,9 @@
+ 		if (is_vulkan_)
+ 			SDL_Vulkan_GetDrawableSize(window_, &size.x, &size.y);
+ #endif
+-		if (!is_vulkan_)
++		if (is_surfaceless_)
++			SDL_GetWindowSize(window_, &size.x, &size.y);
++		else if (!is_vulkan_)
+ 			SDL_GL_GetDrawableSize(window_, &size.x, &size.y);
+ 		handler_->handle_resize_event(size);
+ 	}
+@@ -426,6 +463,12 @@
+ 	OS_FRT(EventHandler *handler) : handler_(handler) {
+ 		mouse_mode_ = MouseVisible;
+ 		key_unicode_ = 0;
++		is_surfaceless_ = false;
++		gl_major_ = 3;
++		egl_display_ = 0;
++		egl_context_ = 0;
++		egl_make_current_ = 0;
++		egl_terminate_ = 0;
+ 		memset(js_, 0, sizeof(js_));
+ 		rumble_supported_ = 0;
+ 		exit_shortcut_ = parse_exit_shortcut();
+@@ -453,6 +496,42 @@
+ 	}
+ #endif
+ 	void init_context_gl() {
++		if (is_surfaceless_) {
++			frt_egl_lib = dlopen("libEGL.so.1", RTLD_NOW);
++			frt_gles_lib = dlopen("libGLESv2.so.2", RTLD_NOW);
++			if (!frt_egl_lib || !frt_gles_lib)
++				fatal("surfaceless EGL failed: %s.", dlerror());
++			FRT_EGLGetPlatformDisplayFn get_dpy = (FRT_EGLGetPlatformDisplayFn)dlsym(frt_egl_lib, "eglGetPlatformDisplay");
++			FRT_EGLInitializeFn init = (FRT_EGLInitializeFn)dlsym(frt_egl_lib, "eglInitialize");
++			FRT_EGLBindAPIFn bind_api = (FRT_EGLBindAPIFn)dlsym(frt_egl_lib, "eglBindAPI");
++			FRT_EGLChooseConfigFn choose_cfg = (FRT_EGLChooseConfigFn)dlsym(frt_egl_lib, "eglChooseConfig");
++			FRT_EGLCreateContextFn create_ctx = (FRT_EGLCreateContextFn)dlsym(frt_egl_lib, "eglCreateContext");
++			egl_make_current_ = (FRT_EGLMakeCurrentFn)dlsym(frt_egl_lib, "eglMakeCurrent");
++			egl_terminate_ = (FRT_EGLTerminateFn)dlsym(frt_egl_lib, "eglTerminate");
++			frt_egl_get_proc_address_fn = (void *(*)(const char *))dlsym(frt_egl_lib, "eglGetProcAddress");
++			if (!get_dpy || !init || !bind_api || !create_ctx || !egl_make_current_ || !frt_egl_get_proc_address_fn)
++				fatal("surfaceless EGL missing symbols");
++			egl_display_ = get_dpy(FRT_EGL_PLATFORM_SURFACELESS_MESA, 0, 0);
++			int32_t maj = 0, min = 0;
++			if (!egl_display_ || !init(egl_display_, &maj, &min) || !bind_api(FRT_EGL_OPENGL_ES_API))
++				fatal("surfaceless eglInitialize failed");
++			const int32_t cfg_attribs[] = {
++				FRT_EGL_RENDERABLE_TYPE, gl_major_ == 2 ? FRT_EGL_OPENGL_ES2_BIT : FRT_EGL_OPENGL_ES3_BIT,
++				FRT_EGL_SURFACE_TYPE, 0,
++				FRT_EGL_NONE
++			};
++			void *cfg = 0;
++			int32_t count = 0;
++			if (!choose_cfg || !choose_cfg(egl_display_, cfg_attribs, &cfg, 1, &count) || count < 1)
++				cfg = 0;
++			const int32_t ctx_attribs[] = { FRT_EGL_CONTEXT_CLIENT_VERSION, gl_major_, FRT_EGL_NONE };
++			egl_context_ = create_ctx(egl_display_, cfg, 0, ctx_attribs);
++			if (!egl_context_ || !egl_make_current_(egl_display_, 0, 0, egl_context_))
++				fatal("surfaceless eglCreateContext/MakeCurrent failed");
++			get_proc_address = frt_surfaceless_get_proc_address;
++			context_ = 0;
++			return;
++		}
+ 		context_ = SDL_GL_CreateContext(window_);
+ 		SDL_GL_MakeCurrent(window_, context_);
+ 	}
+@@ -461,12 +540,15 @@
+ 		if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0)
+ 			fatal("SDL_Init failed: %s.", SDL_GetError());
+ 		is_vulkan_ = api == API_Vulkan;
++		gl_major_ = (api == API_OpenGL_ES2) ? 2 : 3;
++		const char *driver = SDL_GetCurrentVideoDriver();
++		is_surfaceless_ = (driver && !strcmp(driver, "dummy") && !is_vulkan_);
+ 		int flags = SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
+ 		if (is_vulkan_) {
+ #ifdef VULKAN_ENABLED
+ 			flags |= SDL_WINDOW_VULKAN;
+ #endif
+-		} else {
++		} else if (!is_surfaceless_) {
+ 			SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+ 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, api == API_OpenGL_ES2 ? 2 : 3);
+ 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+@@ -487,22 +569,40 @@
+ 		init_context_gl();
+ 	}
+ 	void cleanup() {
++		if (is_surfaceless_ && egl_display_) {
++			if (egl_make_current_)
++				egl_make_current_(egl_display_, 0, 0, 0);
++			if (egl_terminate_)
++				egl_terminate_(egl_display_);
++			egl_display_ = 0;
++			egl_context_ = 0;
++		}
+ 		SDL_DestroyWindow(window_);
+ 		SDL_Quit();
+ 	}
+ 	void make_current_gl() {
++		if (is_surfaceless_) {
++			egl_make_current_(egl_display_, 0, 0, egl_context_);
++			return;
++		}
+ 		SDL_GL_MakeCurrent(window_, context_);
+ 	}
+ 	void release_current_gl() {
+ 		// TODO: add release
+ 	}
+ 	void swap_buffers_gl() {
++		if (is_surfaceless_)
++			return;
+ 		SDL_GL_SwapWindow(window_);
+ 	}
+ 	void set_use_vsync_gl(bool enable) {
++		if (is_surfaceless_)
++			return;
+ 		SDL_GL_SetSwapInterval(enable ? 1 : 0);
+ 	}
+ 	bool is_vsync_enabled_gl() const {
++		if (is_surfaceless_)
++			return false;
+ 		return SDL_GL_GetSwapInterval() != 0;
+ 	}
+ 	void dispatch_events() {
+--- a/frt_godot3.cc	2026-12-11 16:18:14
++++ b/frt_godot3.cc	2026-12-11 16:18:14
+@@ -425,8 +425,11 @@
+ extern "C" int frt_godot_main(int argc, char *argv[]) {
+ 	frt::Godot3_OS os;
+ 	Error err = Main::setup(argv[0], argc - 1, &argv[1]);
+-	if (err != OK)
++	if (err != OK) {
++		if (err == ERR_HELP)
++			return 0;
+ 		return 255;
++	}
+ 	if (Main::start())
+ 		os.run();
+ 	Main::cleanup();

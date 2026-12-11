@@ -1,0 +1,23 @@
+id = "io.gizlet.runtime-frt"
+name = "Godot 3 FRT Runtime"
+version = "3.5.2.0"
+kind = "runtime"
+description = "Shared Godot 3.5.2 embedded runtime (FRT) for Gizlet OS PortMaster ports, linking Runtime 1 SDL2, Mesa EGL/GLES, ALSA, and glibc."
+color = "#478CBF"
+license = "MIT"
+runtime = 1
+
+[names]
+zh-CN = "Godot 3 FRT 运行时"
+
+[descriptions]
+zh-CN = "适用于 Gizlet OS PortMaster 移植游戏的共享 Godot 3.5.2 (FRT) 运行时，复用 Runtime 1 的 SDL2、Mesa EGL/GLES、ALSA 与 glibc。"
+
+[links]
+website = "https://github.com/gizlet/runtime-frt"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+rootfs = "runtime.sqfs"
+mount_names = ["frt_3.5.2.squashfs", "frt_3.5.squashfs"]

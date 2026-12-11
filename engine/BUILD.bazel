@@ -1,0 +1,98 @@
+load("@gizlet_os//devops/bazel/debian:defs.bzl", "debian_rootfs")
+load(
+    "//bazel:runtime.bzl",
+    "engine_build",
+    "engine_runtime_sqfs",
+    "forky_sysroot",
+    "krun_vm_test",
+    "runtime1_fixture",
+    "sdl2_sysroot",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+debian_rootfs(
+    name = "bookworm-root",
+    bootstrap_busybox = "@bookworm//:bootstrap/bin/busybox",
+    debs = "@bookworm//:debs",
+)
+
+forky_sysroot(
+    name = "forky-sysroot",
+    debs = "@forky_build//:debs",
+    out = "forky-sysroot.sqfs",
+    root = ":bookworm-root",
+    suite = "forky",
+)
+
+sdl2_sysroot(
+    name = "sdl2",
+    archive = "@upstream//:SDL2-2.32.10.tar.gz",
+    copyright_out = "sdl2.copyright",
+    dev_tar = "sdl2-dev.tar.gz",
+    root = ":forky-sysroot",
+    shared_lib = "libSDL2-2.0.so.0",
+)
+
+filegroup(
+    name = "sdl2-dev",
+    srcs = [":sdl2"],
+    output_group = "dev",
+)
+
+filegroup(
+    name = "sdl2-lib",
+    srcs = [":sdl2"],
+    output_group = "lib",
+)
+
+engine_build(
+    name = "frt",
+    inputs = {
+        "@upstream//:godot-3.5.2-stable.tar.xz": "godot.tar.xz",
+        "@upstream//:frt-2.1.0.tar.gz": "frt.tar.gz",
+        ":frt-gizlet.patch": "frt-gizlet.patch",
+        ":sdl2-dev": "sdl2-dev.tar.gz",
+    },
+    mnemonic = "GodotFRT",
+    out = "frt-3.5.2-aarch64.tar.gz",
+    root = ":forky-sysroot",
+    script = "build_frt.sh",
+)
+
+engine_runtime_sqfs(
+    name = "runtime",
+    notices = {
+        "//:LICENSE": "runtime-frt",
+    },
+    out = "runtime.sqfs",
+    payload = ":frt",
+    root = ":forky-sysroot",
+    script = "package_frt.sh",
+)
+
+runtime1_fixture(
+    name = "runtime1-fixture",
+    debs = "@forky_runtime1//:debs",
+    out = "runtime1-fixture.tar.gz",
+    root = ":forky-sysroot",
+    sdl2 = ":sdl2-lib",
+)
+
+krun_vm_test(
+    name = "frt_smoke_test",
+    cpus = 4,
+    data = [
+        ":runtime",
+        ":runtime1-fixture",
+    ],
+    guest_args = [
+        "$(rootpath :runtime)",
+        "$(rootpath :runtime1-fixture)",
+    ],
+    mem = 4096,
+    root = ":forky-sysroot",
+    size = "small",
+    src = "smoke_frt.sh",
+    timeout = "moderate",
+)
