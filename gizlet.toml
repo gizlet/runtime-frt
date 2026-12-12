@@ -1,6 +1,6 @@
 id = "io.gizlet.runtime-frt"
 name = "Godot 3 FRT Runtime"
-version = "3.5.2.0"
+version = "3.5.2.1"
 kind = "runtime"
 description = "Shared Godot 3.5.2 embedded runtime (FRT) for Gizlet OS PortMaster ports, linking Runtime 1 SDL2, Mesa EGL/GLES, ALSA, and glibc."
 color = "#478CBF"
