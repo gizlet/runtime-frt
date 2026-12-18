@@ -19,7 +19,8 @@ target=aarch64-unknown-linux-gnu
 
 case ${1:-} in
     build)
-        bazel build //engine:frt
+        # shellcheck disable=SC2086
+        bazel build ${BAZEL_FLAGS:-} //engine:launch //engine:frt
         ;;
     test)
         sh -n engine/build_frt.sh engine/package_frt.sh engine/smoke_frt.sh \
@@ -27,19 +28,23 @@ case ${1:-} in
             scripts/dev.sh scripts/ci.sh
         "$python" -m py_compile scripts/manifest.py scripts/pack.py scripts/notice.py scripts/sources.py scripts/test_packaging.py
         "$python" scripts/test_packaging.py
-        bazel test --test_output=errors //engine:frt_smoke_test
-        bazel build //engine:runtime
+        # shellcheck disable=SC2086
+        bazel test ${BAZEL_FLAGS:-} --test_output=errors //engine:launch_unit_test //engine:frt_smoke_test
+        # shellcheck disable=SC2086
+        bazel build ${BAZEL_FLAGS:-} //engine:launch //engine:runtime
         ;;
     package)
         if [ "$#" -gt 2 ] || [ "${2:-$target}" != "$target" ]; then
             echo "This project packages $target." >&2
             exit 2
         fi
-        bazel build //engine:runtime
+        # shellcheck disable=SC2086
+        bazel build ${BAZEL_FLAGS:-} //engine:launch //engine:runtime
         mkdir -p "$dist"
         staging=$(mktemp -d)
         trap 'rm -rf "$staging"' EXIT
-        mkdir -p "$staging/licenses"
+        mkdir -p "$staging/bin" "$staging/licenses"
+        install -m 0755 bazel-bin/engine/launch "$staging/bin/launch"
         install -m 0644 bazel-bin/engine/runtime.sqfs "$staging/runtime.sqfs"
         install -m 0644 LICENSE "$staging/LICENSE"
         install -m 0644 LICENSE "$staging/licenses/runtime-frt-MIT.txt"
@@ -63,6 +68,10 @@ case ${1:-} in
             echo "Packaged runtime.sqfs differs from bazel-bin/engine/runtime.sqfs" >&2
             exit 1
         }
+        cmp -s "$work/pkg/bin/launch" "$project/bazel-bin/engine/launch" || {
+            echo "Packaged bin/launch differs from bazel-bin/engine/launch" >&2
+            exit 1
+        }
         "$python" - "$work/pkg/manifest.json" "$project/gizlet.toml" <<'PY'
 import json, sys, tomllib
 m = json.loads(open(sys.argv[1]).read())
@@ -76,18 +85,21 @@ assert m["version"] == t["version"], m
 assert m["runtime"] == t.get("runtime", 1) == 1, m
 assert m["target"] == pkg["target"], m
 assert m["tier"] == pkg["tier"], m
+assert m["entry"] == pkg["entry"] == "bin/launch", m
 assert m["rootfs"] == pkg["rootfs"] == "runtime.sqfs", m
 assert m["mount_names"] == pkg["mount_names"] == ["frt_3.5.2.squashfs", "frt_3.5.squashfs"], m
-assert "entry" not in m, m
+assert "runtimes" not in m, m
 PY
-        bazel test --test_output=errors //engine:frt_smoke_test
+        # shellcheck disable=SC2086
+        bazel test ${BAZEL_FLAGS:-} --test_output=errors //engine:frt_smoke_test
         echo "Smoke verification passed for $gzl"
         ;;
     sources)
         "$python" scripts/sources.py
         ;;
     run)
-        echo "io.gizlet.runtime-frt is a pure engine runtime mounted by runner io.gizlet.runtime-pm; run a Godot 3 port via pm." >&2
+        echo "Usage: bin/launch run --dir=<dir> --entry=<relpath.pck> --save=<save_dir> [-- [--gptk=<relpath.gptk>] <frt_args...>]" >&2
+        echo "On Gizlet OS, reference runner = \"github.com/gizlet/runtime-frt\" directly in gizlet.toml (or mount via mount_names from io.gizlet.runtime-pm)." >&2
         exit 2
         ;;
     *)
