@@ -1,15 +1,20 @@
-# Gizlet Shared Runtime Contract (Phase 1)
+# runtime-frt
 
-This repository is part of the Gizlet Schema 3 `kind = "runtime"` architecture.
+`io.gizlet.runtime-frt`: Godot 3.5.2 embedded runtime (`efornara/frt` 2.1.0, `frt_3.5.2` plus PortMaster alias symlinks) as a Schema 3 `kind = "runtime"` package (`runtime = 1`, `rootfs = "runtime.sqfs"`). `gizlet.toml` sets `entry = "bin/launch"` (a static `aarch64-unknown-linux-musl` Rust runner built from `src/`) and `mount_names = ["frt_3.5.2.squashfs", "frt_3.5.squashfs"]`, so games can use it directly as `runner` or mount it via `runtimes = [...]` under `runtime-pm`. See `README.md` for details.
+
+## Runner contract
+`bin/launch run --dir=<dir> --entry=<relpath> --save=<save_dir> [--gptk=<relpath>] [-- [--gptk=<relpath>] <frt_args...>]`
+- `--entry` and `--gptk` must be relative POSIX paths that canonicalize to a regular file under `--dir`; `--gptk` may also resolve under `GIZLET_APP_DIR`. After `--`, leading `--gptk` options are consumed, and everything from the first other argument or a second `--` onward goes to FRT verbatim.
+- Runs `frt_3.5.2` (or `bin/frt`) from `GIZLET_RUNNER_ROOT` or next to its own executable, as `--main-pack <entry> <frt_args...>`, with cwd = canonical `--dir`.
+- With `--gptk`, it also runs Runtime 1's `bin/gptokeyb2 frt_3.5.2 -c <file>` with `lib/libinterpose.aarch64.so` prepended to `LD_PRELOAD` (gptokeyb2 only, never FRT). Otherwise `launch` `exec()`s FRT directly.
+- Reads `GIZLET_RUNTIME_1`, `GIZLET_RUNNER_ROOT`, `GIZLET_APP_DIR`, `GIZLET_SAVE_DIR`, `GIZLET_PAYLOAD_ROOT` (`--dir`/`--save` fall back to `GIZLET_PAYLOAD_ROOT`/`GIZLET_APP_DIR` and `GIZLET_SAVE_DIR`), `LD_PRELOAD`, `OPENSSL_MODULES`.
+- Creates `home`, `tmp`, `cache`, `cache/mesa`, `config`, `data` under `--save` and sets `HOME`, `TMPDIR`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `MESA_SHADER_CACHE_DIR`, `GIZLET_SAVE_DIR`, `GIZLET_RUNTIME_1`, `GIZLET_RUNNER_ROOT`, `GIZLET_APP_DIR` (if unset), and `OPENSSL_MODULES` (if unset, only on the ld.so path).
 
 ## Invariants
-1. **Debian snapshot alignment**: Always build against Debian `forky` arm64 snapshot `20261208T000000Z` (matching `gizlet/os/runtime/packages.json`).
-2. **No duplicate system libraries**: NEVER bundle `libc6`, `ld-linux-aarch64.so.1`, Mesa (`libEGL*`, `libGLES*`, `libgbm*`, `libdrm*`, `dri/*`), ALSA (`libasound*`), or `libSDL2*` inside `runtime.sqfs`. All `runtime-*` packages share Gizlet OS `Runtime 1` (`GIZLET_RUNTIME_1`, default `/data/device/runtime/1`) and bind `Runtime 1/lib/ld-linux-aarch64.so.1` to `/lib/ld-linux-aarch64.so.1` inside their container/namespace (or run through `Runtime 1/bin/gizlet-run`).
-3. **Schema 3 `kind = "runtime"`**: `gizlet.toml` sets `kind = "runtime"`, `runtime = 1`, `[[packages]]` sets `rootfs = "runtime.sqfs"` (plus `entry` for runnable runners, or `mount_names` for engine runtimes), and `manifest.json` emits `"schema": 3`.
-4. **Unified Runner CLI** (for runnable runners):
-   `<entry> run --dir=<app_or_payload_dir> --entry=<manifest.entry> --save=<save_dir> [-- <manifest.args...>]`
-   Reads `GIZLET_APP_ID`, `GIZLET_APP_DIR`, `GIZLET_SAVE_DIR`, `GIZLET_RUNTIME_1`, `GIZLET_RUNNER_ROOT`, `GIZLET_PAYLOAD_ROOT`, `GIZLET_RUNTIMES_JSON`.
-5. **Phase 1 execution model**: Uses the current Gizlet OS root mount model (compatible with future Phase 2 `no-root` unprivileged namespaces). Never leave background processes or `/dev/uinput` virtual devices behind on exit.
-6. **Compliance**: Ship `NOTICE.md` and `-source.tar` in `dist/sources/` for all GPL/LGPL and Debian components included in the package.
-
-7. **Bazel + `gizlet_os` build system**: Like `gizlet/supertux`, this repository uses **Bazel** (`MODULE.bazel` depending on `gizlet_os`, `debian_rootfs`, and `krun_action`) so Apple Silicon macOS (`bazel build ...` via `libkrun`) and GitHub `ubuntu-24.04-arm` CI (via Linux namespaces) execute the exact same reproducible build. Do NOT use bare `mmdebstrap` outside Bazel.
+- **Runtime 1 sharing**: FRT links Gizlet OS Runtime 1's glibc, Mesa EGL/GLES, ALSA and SDL2. Its build sysroot and test fixture are the Debian forky snapshot in `debian/forky-build` and `debian/runtime1`, which must match `gizlet/os` `runtime/packages.json`. `engine/package_frt.sh` and `engine/smoke_frt.sh` fail the build if `runtime.sqfs` contains glibc/`ld-linux`/`libstdc++`/`libgcc_s`, any GL/EGL/GLVND/gbm/drm/gallium/LLVM library, `libasound*`, `libSDL*`, or a `dri`/`gconv`/`alsa-lib` directory. They also reject absolute symlinks and any RPATH/RUNPATH on `frt_3.5.2`. Runtime 1's full contents are listed in [gizlet/os runtime/README.md](https://github.com/gizlet/os/blob/main/runtime/README.md).
+- **Runtime 1 path**: `$GIZLET_RUNTIME_1` if set; otherwise the first of `/run/gizlet-ota-runtime`, `/data/device/runtime/1-current`, `/data/device/runtime/1` that has `bin/gizlet-run` or `lib/ld-linux-aarch64.so.1`. Binaries run through `bin/gizlet-run`, or else through `lib/ld-linux-aarch64.so.1 --library-path <rt1>/lib`.
+- **Execution model**: `launch` creates no namespace or container and needs no privileges. FRT drives KMSDRM/SDL2 directly, with no Weston. It never opens `/dev/uinput` itself, since input remapping is gptokeyb2's job.
+- **No orphans**: with `--gptk`, `launch` forwards `SIGTERM`/`SIGINT`/`SIGHUP` to both children. When FRT exits or fails to spawn, it ends gptokeyb2 with `SIGTERM` and, after 1 s, `SIGKILL` (covered by the unit tests in `src/main.rs`).
+- **PortMaster compatibility**: keep the alias names in `engine/package_frt.sh` (`frt_3.5`, `frt_3.5.2_aarch64.elf`, `bin/frt`, `usr/bin/frt`, …), all relative symlinks to `frt_3.5.2`, and keep `mount_names` unchanged.
+- **Build**: only through Bazel (`MODULE.bazel` with `gizlet_os`, which provides `debian_packages`, `debian_rootfs` and `krun_action`). It runs the same way on macOS (libkrun) and `ubuntu-24.04-arm` CI. Never run bare `mmdebstrap`. Validate with `./scripts/ci.sh`, which runs `./scripts/dev.sh test|package|smoke|sources`.
+- **Compliance**: releases ship `NOTICE.md` in the `.gzl`, plus `dist/sources/io.gizlet.runtime-frt-<version>-NOTICE.md` and `-source.tar` with pinned upstream and Debian sources (`scripts/notice.py`, `scripts/sources.py`).
